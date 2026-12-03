@@ -46,42 +46,34 @@ def tg(method, **p):
 
 
 def keyboard():
-    return {"inline_keyboard": [
-        [{"text": "📊 Statut", "callback_data": "status"},
-         {"text": "🏠 Logements", "callback_data": "list"}],
-        [{"text": "🔄 Vérifier maintenant", "callback_data": "check"},
-         {"text": "▶️ Reprendre" if S["paused"] else "⏸ Pause", "callback_data": "pause"}]]}
+    """Clavier PERMANENT en bas du chat (toujours visible, même sous 100 messages)."""
+    return {"keyboard": [
+        [{"text": "🏠 Dispos"}, {"text": "📊 Statut"}],
+        [{"text": "🔄 Vérifier"}, {"text": "▶️ Reprendre" if S["paused"] else "⏸ Pause"}]],
+        "resize_keyboard": True, "is_persistent": True}
 
 
-def banner_text():
+def status_text():
     n = len(S["items"])
     if S["paused"]:
-        head = "⏸ CROUS IdF — EN PAUSE"
+        head = "⏸ EN PAUSE (aucune alerte envoyée)"
     elif S["err"]:
-        head = "🔴 CROUS IdF — erreur de connexion"
+        head = f"🔴 Erreur de connexion : {S['err'][:100]}"
     else:
-        head = "🟢 CROUS IdF — surveillance active"
-    body = (f"🏠 {n} logement(s) en Île-de-France" if n
-            else "😴 Aucun logement disponible pour le moment")
-    lines = [head, body, f"🇫🇷 {S['total']} annonce(s) CROUS au total (toute la France)", f"🕒 Dernière vérif : {S['last'] or '...'}",
-             f"🔁 Check #{S['checks']} · toutes les {POLL_INTERVAL} s"]
-    if S["err"]:
-        lines.append(f"⚠️ {S['err'][:100]}")
-    return "\n".join(lines)
+        head = "🟢 Surveillance active"
+    return (f"{head}\n🏠 {n} logement(s) dispo en IdF\n"
+            f"🇫🇷 {S['total']} annonces CROUS (France)\n"
+            f"🕒 Dernière vérif : {S['last'] or '...'} · check #{S['checks']}\n"
+            f"🔁 Toutes les {POLL_INTERVAL} s")
+
+
+def send_keyboard(text="✅ Bot en ligne. Utilise les boutons en bas ⬇️"):
+    tg("sendMessage", chat_id=TG_CHAT, text=text, reply_markup=keyboard(),
+       disable_notification=True)
 
 
 def refresh_banner():
-    if S["banner_id"]:
-        r = tg("editMessageText", chat_id=TG_CHAT, message_id=S["banner_id"],
-               text=banner_text(), reply_markup=keyboard())
-        if r.get("ok") or "not modified" in r.get("description", ""):
-            return
-    r = tg("sendMessage", chat_id=TG_CHAT, text=banner_text(), reply_markup=keyboard())
-    if r.get("ok"):
-        S["banner_id"] = r["result"]["message_id"]
-        tg("pinChatMessage", chat_id=TG_CHAT, message_id=S["banner_id"],
-           disable_notification=True)
-        save()
+    pass  # ancien bandeau épinglé supprimé : remplacé par le clavier permanent
 
 
 def link(acc_id):
@@ -91,12 +83,17 @@ def link(acc_id):
 def alert_new(i):
     res = i.get("residence", {})
     r = rent(i)
-    r = tg("sendMessage", chat_id=TG_CHAT, text=(
-        f"🏠 NOUVEAU LOGEMENT CROUS\n\n{res.get('label','?')}\n{i.get('label','')}\n"
-        f"📍 {res.get('address','')}\n💶 {f'{r:.0f} €' if r is not None else '?'}"),
-       reply_markup={"inline_keyboard": [[{"text": "🔗 Ouvrir le logement",
-                                           "url": link(i["id"])}]]})
-    return bool(r.get("ok"))
+    price = f"{r:.0f} €/mois" if r is not None else "prix ?"
+    resp = tg("sendMessage", chat_id=TG_CHAT, text=(
+        f"🚨 NOUVEAU LOGEMENT CROUS\n\n"
+        f"🏠 {res.get('label','?')} — {i.get('label','')}\n"
+        f"📍 {res.get('address','')}\n"
+        f"💶 {price}\n"
+        f"🕒 Détecté à {now_str()}\n\n"
+        f"👉 {link(i['id'])}\n⚡ Fonce, ça part vite !"),
+        reply_markup={"inline_keyboard": [[{"text": "🔗 RÉSERVER MAINTENANT",
+                                            "url": link(i["id"])}]]})
+    return bool(resp.get("ok"))
 
 
 def list_text():
@@ -116,27 +113,37 @@ def handle(u):
     chat = str((cb["message"]["chat"]["id"]) if cb else (msg or {}).get("chat", {}).get("id", ""))
     if chat != TG_CHAT:
         return
-    action = cb["data"] if cb else (msg.get("text", "").split("@")[0].lstrip("/").lower())
-    toast = None
-    if action in ("status", "start"):
-        n = len(S["items"])
-        toast = (f"✅ {n} logement(s) en IdF" if n else "😴 Aucun logement pour le moment")
-        toast += f"\nDernière vérif : {S['last'] or '...'}"
-        if not cb:
-            refresh_banner()
-    elif action in ("list", "logements"):
-        tg("sendMessage", chat_id=TG_CHAT, text=list_text())
-    elif action in ("check", "verifier"):
+    raw = cb["data"] if cb else (msg.get("text", "") or "")
+    t = raw.split("@")[0].lstrip("/").lower()
+    if "dispo" in t or t in ("list", "logements"):
+        action = "list"
+    elif "statut" in t or t in ("status", "start"):
+        action = "status"
+    elif "vérifier" in t or "verifier" in t or t == "check":
+        action = "check"
+    elif "pause" in t or "reprendre" in t or t == "resume":
+        action = "pause"
+    else:
+        action = None
+    if action == "status":
+        send_keyboard(status_text()) if t == "start" else tg(
+            "sendMessage", chat_id=TG_CHAT, text=status_text(), reply_markup=keyboard(),
+            disable_notification=True)
+    elif action == "list":
+        tg("sendMessage", chat_id=TG_CHAT, text=list_text(), reply_markup=keyboard(),
+           disable_notification=True)
+    elif action == "check":
         S["check_now"] = True
-        toast = "🔄 Vérification en cours..."
-    elif action in ("pause", "resume"):
+        tg("sendMessage", chat_id=TG_CHAT, text="🔄 Vérification lancée...",
+           reply_markup=keyboard(), disable_notification=True)
+    elif action == "pause":
         S["paused"] = not S["paused"]
         save()
-        refresh_banner()
-        toast = "⏸ Pause" if S["paused"] else "▶️ Surveillance reprise"
+        tg("sendMessage", chat_id=TG_CHAT,
+           text="⏸ Pause : plus d'alertes." if S["paused"] else "▶️ Surveillance reprise.",
+           reply_markup=keyboard(), disable_notification=True)
     if cb:
-        tg("answerCallbackQuery", callback_query_id=cb["id"],
-           text=toast or "", show_alert=action == "status")
+        tg("answerCallbackQuery", callback_query_id=cb["id"])
 
 
 # ---------------- CROUS ----------------
@@ -248,11 +255,16 @@ def main():
     start = time.time()
     load()
     print(f"Bot démarré (tool {TOOL_ID}, every {POLL_INTERVAL}s)", flush=True)
+    send_keyboard()
     offset, next_check = None, 0
     while True:
         if not S["paused"] and (S["check_now"] or time.time() >= next_check):
+            manual = S["check_now"]
             S["check_now"] = False
             check()
+            if manual:
+                tg("sendMessage", chat_id=TG_CHAT, text=status_text(),
+                   reply_markup=keyboard(), disable_notification=True)
             next_check = time.time() + POLL_INTERVAL
         if MAX_RUNTIME and time.time() - start > MAX_RUNTIME:
             print("Fin de session planifiée", flush=True)
