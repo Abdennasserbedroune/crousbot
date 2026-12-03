@@ -149,20 +149,47 @@ def is_idf(acc):
     return bool(m) and m.group(1)[:2] in IDF
 
 
-def search():
+PAGE_SIZE = int(os.environ.get("CROUS_PAGE_SIZE", "50"))
+MAX_PAGES = 100
+
+
+def fetch_page(page):
     payload = json.dumps({
-        "idTool": TOOL_ID, "need_aggregation": True, "page": 1, "pageSize": 200,
+        "idTool": TOOL_ID, "need_aggregation": True, "page": page, "pageSize": PAGE_SIZE,
         "sector": None, "occupationModes": ["alone", "house_sharing", "couple"],
         "location": None, "residence": None, "precision": None, "equipment": None,
         "price": {"max": 1000000}, "area": {"min": 0}, "adaptedPmr": False,
     }).encode()
     req = urllib.request.Request(API, payload, method="POST", headers={
-        "Content-Type": "application/json", "Accept": "application/json"})
+        "Content-Type": "application/json", "Accept": "application/json",
+        "User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=20) as r:
         data = json.loads(r.read())
     if "errors" in data:
         raise RuntimeError(data["errors"])
-    all_items = data.get("results", {}).get("items", [])
+    res = data.get("results", {}) or {}
+    return res.get("items", []) or [], res
+
+
+def search():
+    """Récupère TOUTES les pages (le serveur peut plafonner pageSize : sans pagination
+    on ne voyait que les mêmes premières annonces)."""
+    all_items, seen_ids, total = [], set(), None
+    for page in range(1, MAX_PAGES + 1):
+        items, res = fetch_page(page)
+        t = res.get("total")
+        if isinstance(t, dict):
+            t = t.get("value")
+        if isinstance(t, int):
+            total = t
+        fresh = [i for i in items if i.get("id") not in seen_ids]
+        if not fresh:
+            break
+        for i in fresh:
+            seen_ids.add(i["id"])
+        all_items.extend(fresh)
+        if total is not None and len(all_items) >= total:
+            break
     S["total"] = len(all_items)
     return [i for i in all_items if is_idf(i)]
 
@@ -202,7 +229,7 @@ def check():
                 if i["id"] not in S["seen"] and not alert_new(i):
                     failed.add(i["id"])  # pas marqué "vu" -> on réessaie au prochain check
         S["items"] = {i["id"]: i for i in items}
-        new_seen = ids - failed
+        new_seen = ids - failed  # une annonce qui disparaît puis revient est ré-alertée
         if S["seen"] != new_seen:
             S["seen"] = new_seen
             save()
@@ -243,9 +270,6 @@ def main():
             except Exception as e:
                 print("handle err:", e, flush=True)
 
-
-if __name__ == "__main__":
-    main()
 
 if __name__ == "__main__":
     main()
