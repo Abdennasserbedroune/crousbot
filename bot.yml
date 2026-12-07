@@ -6,6 +6,9 @@ on:
 concurrency:
   group: crous-bot
   cancel-in-progress: false   # un seul tourne, un seul en attente
+permissions:
+  contents: read
+  actions: write              # pour se relancer tout seul sur un nouveau runner
 jobs:
   run:
     runs-on: ubuntu-latest
@@ -22,10 +25,17 @@ jobs:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           CROUS_TOOL_ID: "48"
-          CROUS_POLL_INTERVAL: "10"
+          CROUS_POLL_INTERVAL: "15"
           MAX_RUNTIME: "20400"
       - uses: actions/cache/save@v4
         if: always()
         with:
           path: state
           key: crous-state-${{ github.run_id }}
+      # Le bot laisse state/restart quand le CROUS bloque l'IP ou en fin de session :
+      # on relance immédiatement (nouvelle machine = nouvelle IP) au lieu d'attendre le cron.
+      - name: Relancer sur un nouveau runner
+        if: always() && hashFiles('state/restart') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run bot.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}"
