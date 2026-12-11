@@ -1,31 +1,63 @@
 name: crous-bot
+
+# Tourne en continu, comme le bot Geev : chaque run dure ~5h40 (GitHub limite un job
+# à 6h), sauvegarde l'état, puis lance lui-même le run suivant. Le cron horaire n'est
+# qu'un filet de sécurité si la chaîne casse ; le groupe de concurrence garantit
+# qu'un seul bot tourne à la fois.
 on:
-  schedule:
-    - cron: "*/30 * * * *"
   workflow_dispatch:
+  schedule:
+    - cron: "23 * * * *"
+
+permissions:
+  contents: read
+  actions: write   # pour lancer le run suivant
+
 concurrency:
   group: crous-bot
   cancel-in-progress: false
+
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/cache/restore@v4
         with:
           path: state
           key: crous-state-${{ github.run_id }}
           restore-keys: crous-state-
-      - run: python crous_bot.py
+
+      - name: Run bot
+        id: bot
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          CROUS_TOOL_ID: "48"
-          CROUS_POLL_INTERVAL: "10"
+          CROUS_TOOL_ID: ${{ vars.CROUS_TOOL_ID || '48' }}
+          CROUS_POLL_INTERVAL: ${{ vars.CROUS_POLL_INTERVAL || '10' }}
           MAX_RUNTIME: "20400"
+        run: |
+          echo "started=$(date +%s)" >> "$GITHUB_OUTPUT"
+          python3 -u crous_bot.py
+
       - uses: actions/cache/save@v4
         if: always()
         with:
           path: state
           key: crous-state-${{ github.run_id }}
+
+      - name: Start next run
+        # Enchaîne seulement si le bot a tourné longtemps (évite une boucle de crash).
+        if: ${{ !cancelled() && steps.bot.outputs.started != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STARTED: ${{ steps.bot.outputs.started }}
+        run: |
+          ran=$(( $(date +%s) - STARTED ))
+          if [ "$ran" -lt 1800 ]; then
+            echo "::warning::Le bot s'est arrêté après ${ran}s ; pas d'enchaînement (le cron horaire réessaiera)."
+            exit 0
+          fi
+          gh workflow run "${{ github.workflow }}" --ref "${{ github.ref_name }}"
